@@ -1,4 +1,4 @@
-// ======= Searcher.cpp =======
+﻿// ======= Searcher.cpp =======
 
 #include "Searcher.h"
 
@@ -85,6 +85,7 @@ uint64_t InterpolationSearcher::lowerBoundBetween(uint64_t lo, uint32_t loKey,
     // 불변 조건: a[lo] = loKey < target <= hiKey = a[hi], 답은 (lo, hi] 안에 있음
     // 양 끝의 키 값(loKey, hiKey)은 이미 읽은 값이라 예측에 쓸 때 파일을 읽지 않습니다.
     bool nextIsBinary = false;   // 폴백: 다음 한 번은 가운데 위치를 읽을지
+    int probes = 0;              // 지금까지 읽은 횟수 (폴백 판단은 두 번째 읽기부터)
 
     while (hi - lo > 1)
     {
@@ -131,13 +132,17 @@ uint64_t InterpolationSearcher::lowerBoundBetween(uint64_t lo, uint32_t loKey,
         }
 
         // 4. 폴백 판단: 보간 뒤 범위가 절반보다 크게 남았으면 다음 한 번은 이분 탐색
+        //    단, 첫 번째 읽기 뒤에는 판단하지 않습니다.
+        //    첫 읽기 직후에는 범위 한쪽이 아직 파일 끝이라, 예측이 정답 바로 옆 블록으로
+        //    살짝 빗나가기만 해도 범위가 절반보다 크게 남습니다. 이때 가운데로 가면
+        //    정답과 먼 블록을 한 번 헛되이 읽으므로, 다음 한 번은 보간을 그대로 이어 갑니다.
         if (nextIsBinary)
         {
             nextIsBinary = false;
         }
         else
         {
-            nextIsBinary = (hi - lo) > oldSize / 2;
+            nextIsBinary = (++probes >= 2) && (hi - lo) > oldSize / 2;
         }
     }
 
