@@ -85,6 +85,7 @@ uint64_t InterpolationSearcher::lowerBoundBetween(uint64_t lo, uint32_t loKey,
     // 불변 조건: a[lo] = loKey < target <= hiKey = a[hi], 답은 (lo, hi] 안에 있음
     // 양 끝의 키 값(loKey, hiKey)은 이미 읽은 값이라 예측에 쓸 때 파일을 읽지 않습니다.
     bool nextIsBinary = false;   // 폴백: 다음 한 번은 가운데 위치를 읽을지
+    bool isFirstStep = true;     // 첫 보간인지 (첫 단계는 폴백 판정을 하지 않음)
 
     while (hi - lo > 1)
     {
@@ -131,7 +132,14 @@ uint64_t InterpolationSearcher::lowerBoundBetween(uint64_t lo, uint32_t loKey,
         }
 
         // 4. 폴백 판단: 보간 뒤 범위가 절반보다 크게 남았으면 다음 한 번은 이분 탐색
+        //    단, 첫 보간 직후에는 판정하지 않습니다. 첫 단계에서는 반대쪽 끝이 아직 파일 처음·끝이라
+        //    예측이 정답 바로 옆에 떨어져도 범위가 거의 줄지 않아, 판정하면 쓸데없이 가운데를 읽게 됩니다.
+        //    (둘째 단계부터는 그대로 판정하므로 "2회마다 범위가 절반 이하" 보장은 유지됩니다.)
         if (nextIsBinary)
+        {
+            nextIsBinary = false;
+        }
+        else if (isFirstStep)
         {
             nextIsBinary = false;
         }
@@ -139,6 +147,7 @@ uint64_t InterpolationSearcher::lowerBoundBetween(uint64_t lo, uint32_t loKey,
         {
             nextIsBinary = (hi - lo) > oldSize / 2;
         }
+        isFirstStep = false;
     }
 
     return hi;
