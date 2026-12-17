@@ -15,7 +15,12 @@
 //   최근에 읽은 블록 2개를 기억합니다. 기억한 블록의 키를 다시 요청하면 파일을 읽지 않습니다.
 //   2개인 이유: 이분 탐색의 마지막 범위가 이웃한 두 블록에 걸치면 가운데 위치가 두 블록을
 //   번갈아 오가는데, 1개만 기억하면 같은 블록을 계속 다시 읽게 됩니다.
-//   블록 읽기 횟수(readCount)는 실제로 파일을 읽은 횟수만 셉니다.
+//   블록 읽기 횟수(readCount)는 실제로 파일을 읽은 횟수(ReadFile 호출 수)만 셉니다.
+//
+// 두 블록 한 번에 읽기 (loadBlockPair)
+//   이웃한 두 블록(8KB)을 ReadFile 한 번으로 읽어 두 슬롯에 함께 기억합니다.
+//   측정 결과 8KB를 읽는 시간이 4KB와 거의 같아서, 보간 탐색은 예측 위치 앞뒤를 함께 읽습니다.
+//   이 경우도 읽기 횟수는 1번으로 셉니다.
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -79,6 +84,14 @@ public:
     // 읽기에 실패하면 std::runtime_error를 던집니다.
     uint32_t keyAt(uint64_t index);
 
+    // firstBlock번과 그다음 블록을 ReadFile 한 번(8KB)으로 읽어 기억합니다.
+    // 다음 블록이 파일 밖이면 firstBlock 하나만 읽습니다. 두 블록을 이미 기억하고 있으면 읽지 않습니다.
+    // 읽기에 실패하면 std::runtime_error를 던집니다.
+    void loadBlockPair(uint64_t firstBlock);
+
+    // 마지막 블록 번호
+    uint64_t lastBlock() const { return blockOfKey(count - 1); }
+
     // 실제로 파일에서 블록을 읽은 횟수
     uint64_t readCount() const { return reads; }
     void resetReadCount() { reads = 0; }
@@ -95,7 +108,7 @@ private:
         bool valid;
         uint64_t block;      // 블록 번호
         uint64_t bytes;      // 실제로 읽은 바이트 수 (마지막 블록은 4KB보다 작을 수 있음)
-        uint8_t* data;       // 블록 내용 (buffer 안의 4KB 구간)
+        uint8_t* data;       // 블록 내용 (buffer 안의 4KB 구간, 슬롯 0과 1은 이어져 있음)
     };
 
     // block번 블록이 든 슬롯을 반환합니다. 기억하고 있지 않으면 파일에서 읽습니다.
