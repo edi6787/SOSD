@@ -19,9 +19,9 @@
 //   블록 읽기 횟수(readCount)는 실제로 파일을 읽은 횟수(ReadFile 호출 수)만 셉니다.
 //
 // 여러 블록 한 번에 읽기 (loadBlockRange)
-//   이어진 블록 여러 개(최대 16개 = 64KB)를 ReadFile 한 번으로 읽어 함께 기억합니다.
-//   측정 결과 8KB를 읽는 시간은 4KB와 거의 같고, 16~64KB는 조금 더 걸립니다.
-//   보간 탐색은 예측 위치 주변을 이렇게 읽습니다. 크기와 상관없이 읽기 횟수는 1번으로 셉니다.
+//   이어진 블록 2개(8KB)를 ReadFile 한 번으로 읽어 함께 기억합니다.
+//   측정 결과 8KB를 읽는 시간은 4KB와 거의 같습니다.
+//   보간 탐색은 예측 위치 주변을 이렇게 읽습니다. 읽기 횟수는 1번으로 셉니다.
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -40,7 +40,7 @@ public:
     static const uint64_t HEADER_BYTES = 8;
     static const uint64_t KEY_BYTES = 4;
     static const uint64_t BLOCK_BYTES = 4096;
-    static const int CACHE_SLOTS = 16;   // 기억하는 블록 수 = 한 번에 읽을 수 있는 최대 블록 수 (64KB)
+    static const int CACHE_SLOTS = 2;    // 기억하는 블록 수 = 한 번에 읽을 수 있는 최대 블록 수 (8KB)
 
     DataFile();
     ~DataFile();
