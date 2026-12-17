@@ -64,10 +64,12 @@ protected:
 
 // ======= InterpolationSearcher (2단계 본안) =======
 // 범위 양 끝의 (위치, 키)를 잇는 직선으로 target의 위치를 예측하고,
-// 그 위치를 가운데 쪽에 두는 이웃한 두 블록(8KB)을 한 번에 읽습니다.
+// 그 위치를 가운데 쪽에 두는 이어진 블록들을 한 번에 읽습니다.
 //   - 읽은 구간의 첫 키·마지막 키와 비교해 범위를 줄입니다.
 //   - target이 읽은 구간 안에 있으면 메모리에서 마무리합니다 (추가 읽기 없음).
-//   - 8KB 읽기는 4KB와 시간이 거의 같아서, 예측이 조금 빗나가도 한 번에 끝날 확률이 높아집니다.
+//   - 기본은 이웃한 두 블록(8KB)입니다. 8KB 읽기는 4KB와 시간이 거의 같습니다.
+//   - 첫 읽기는 예상 오차에 맞춰 8~64KB로 읽습니다. 키가 듬성해 예측이 크게 빗나갈 만할 때만
+//     크게 읽으므로, 키가 촘촘한 데이터는 8KB 그대로입니다.
 // 폴백: 보간 한 번 뒤 범위가 절반보다 크게 남으면 다음 한 번은 가운데 위치를 읽습니다.
 //       단, 첫 읽기 뒤에는 범위 한쪽이 처음 끝 그대로라 이 판단을 하지 않습니다.
 //       데이터가 고르지 않아 예측이 빗나가도 최악의 경우 이분 탐색의 약 2배 안에 끝납니다.
@@ -86,10 +88,22 @@ protected:
                                uint64_t hi, uint32_t hiKey, uint32_t target);
 
 private:
-    // probe 주변 두 블록을 읽고 첫 블록 번호를 반환합니다. 두 블록은 되도록 (lo, hi) 안에서 고릅니다.
-    uint64_t readWindow(uint64_t probe, uint64_t lo, uint64_t hi);
+    // 첫 읽기 창의 반폭 = WINDOW_SIGMA × (예상 오차의 표준편차 σ)
+    //   1.0은 시뮬레이션으로 고른 값: dense는 모두 8KB 그대로, sparse는 첫 읽기 실패가 78% → 2%
+    //   (0.8 ~ 1.2 사이에서는 결과가 거의 같음)
+    static constexpr double WINDOW_SIGMA = 1.0;
+    // 첫 읽기 창의 최대 블록 수 (64KB). 측정상 64KB 읽기 ≈ 8KB 읽기의 1.7배, 128KB부터는 2번 읽기와 비슷
+    static constexpr uint64_t MAX_WINDOW_BLOCKS = 16;
 
-    // 위치 [s, e]가 기억한 두 블록 안에 있고 a[s] < target <= a[e]일 때, 메모리에서 lower bound를 찾습니다.
+    // 첫 읽기에서 읽을 블록 수 (2, 4, 8, 16). positions = hi - lo, keySpan = hiKey - loKey, ratio = 예측 비율
+    static uint64_t firstWindowBlocks(uint64_t positions, uint32_t keySpan, double ratio);
+
+    // probe가 가운데 오도록 이어진 블록 blockCount개를 한 번에 읽습니다. 창은 되도록 (lo, hi) 안에서 고릅니다.
+    // 실제로 읽은(기억한) 블록 범위를 [firstBlock, endBlock]으로 돌려줍니다.
+    void readWindow(uint64_t probe, uint64_t lo, uint64_t hi, uint64_t blockCount,
+                    uint64_t& firstBlock, uint64_t& endBlock);
+
+    // 위치 [s, e]가 기억한 블록들 안에 있고 a[s] < target <= a[e]일 때, 메모리에서 lower bound를 찾습니다.
     uint64_t lowerBoundInBlock(uint64_t s, uint64_t e, uint32_t target);
 };
 

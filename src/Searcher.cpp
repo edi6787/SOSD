@@ -3,6 +3,7 @@
 #include "Searcher.h"
 
 #include <algorithm>
+#include <cmath>
 
 // ======= Searcher (공통) =======
 
@@ -89,8 +90,9 @@ uint64_t InterpolationSearcher::lowerBoundBetween(uint64_t lo, uint32_t loKey,
 
     while (hi - lo > 1)
     {
-        // 1. 읽을 위치 고르기 (lo와 hi 사이, 양 끝 제외)
+        // 1. 읽을 위치와 읽을 블록 수 고르기 (lo와 hi 사이, 양 끝 제외)
         uint64_t probe;
+        uint64_t windowBlocks = 2;   // 기본 8KB (4KB와 읽는 시간이 같음)
         if (nextIsBinary)
         {
             probe = lo + (hi - lo) / 2;
@@ -104,14 +106,20 @@ uint64_t InterpolationSearcher::lowerBoundBetween(uint64_t lo, uint32_t loKey,
             probe = lo + static_cast<uint64_t>(ratio * static_cast<double>(hi - lo));
             probe = std::max(probe, lo + 1);
             probe = std::min(probe, hi - 1);
+
+            // 첫 읽기만 예상 오차에 맞춰 크게 읽을 수 있습니다.
+            if (firstStep)
+            {
+                windowBlocks = firstWindowBlocks(hi - lo, hiKey - loKey, ratio);
+            }
         }
 
-        // 2. probe 주변 두 블록을 한 번에 읽고, 그 안에서 (lo, hi) 안에 있는 구간 [s, e]를 봅니다.
-        uint64_t firstBlock = readWindow(probe, lo, hi);
-        uint64_t endBlock = std::min(firstBlock + 1, file.lastBlock());
+        // 2. probe 주변 블록들을 한 번에 읽고, 그 안에서 (lo, hi) 안에 있는 구간 [s, e]를 봅니다.
+        uint64_t firstBlock, endBlock;
+        readWindow(probe, lo, hi, windowBlocks, firstBlock, endBlock);
         uint64_t s = std::max(file.firstIndexInBlock(firstBlock), lo + 1);
         uint64_t e = std::min(file.lastIndexInBlock(endBlock), hi - 1);
-        uint32_t sKey = file.keyAt(s);   // s와 e는 방금 읽은 두 블록 안이라 추가 읽기 없음
+        uint32_t sKey = file.keyAt(s);   // s와 e는 방금 읽은 블록 안이라 추가 읽기 없음
         uint32_t eKey = file.keyAt(e);
 
         // 3. 블록의 첫 키·마지막 키와 비교해 범위를 줄입니다.
@@ -153,33 +161,57 @@ uint64_t InterpolationSearcher::lowerBoundBetween(uint64_t lo, uint32_t loKey,
     return hi;
 }
 
-uint64_t InterpolationSearcher::readWindow(uint64_t probe, uint64_t lo, uint64_t hi)
+uint64_t InterpolationSearcher::firstWindowBlocks(uint64_t positions, uint32_t keySpan, double ratio)
 {
-    // probe가 블록 앞쪽 절반에 있으면 (앞 블록, probe 블록), 뒤쪽 절반이면 (probe 블록, 다음 블록)
-    // → probe가 읽은 8KB의 가운데 쪽에 오도록 고릅니다.
-    uint64_t block = file.blockOfKey(probe);
-    uint64_t offsetInBlock = (DataFile::HEADER_BYTES + probe * DataFile::KEY_BYTES) % DataFile::BLOCK_BYTES;
-    uint64_t firstBlock = (offsetInBlock < DataFile::BLOCK_BYTES / 2 && block > 0) ? block - 1 : block;
+    // 키가 [loKey, hiKey] 정수 중에서 고르게(무작위로) 뽑혔다고 보면, 보간 예측의 오차(키 개수)는
+    // 표준편차 σ = sqrt(m × x(1 - x) × (1 - m / U))  (m = 위치 수, U = 키 폭, x = 예측 비율)
+    //   - 키가 촘촘하면(m / U ≈ 1) σ가 작고, 듬성하면(m / U ≈ 0) σ ≈ sqrt(m × x(1 - x))로 커집니다.
+    // 반폭이 WINDOW_SIGMA × σ인 창을 덮도록 2, 4, 8, 16블록(8, 16, 32, 64KB) 중에서 고릅니다.
+    double m = static_cast<double>(positions);
+    double fill = m / static_cast<double>(keySpan);
+    double variance = m * ratio * (1.0 - ratio) * std::max(0.0, 1.0 - fill);
+    double windowBytes = 2.0 * WINDOW_SIGMA * std::sqrt(variance) * DataFile::KEY_BYTES;
 
-    // 두 블록이 (lo, hi) 범위 밖으로 나가면 범위 안쪽으로 당깁니다. (probe 블록은 항상 포함)
+    uint64_t blocks = 2;
+    while (blocks < MAX_WINDOW_BLOCKS && static_cast<double>(blocks * DataFile::BLOCK_BYTES) < windowBytes)
+    {
+        blocks *= 2;
+    }
+    return blocks;
+}
+
+void InterpolationSearcher::readWindow(uint64_t probe, uint64_t lo, uint64_t hi, uint64_t blockCount,
+                                       uint64_t& firstBlock, uint64_t& endBlock)
+{
+    // 범위 (lo, hi)가 든 블록보다 많이 읽지 않습니다. (단, 8KB는 4KB와 비용이 같으므로 2블록은 유지)
     uint64_t minBlock = file.blockOfKey(lo + 1);
     uint64_t maxBlock = file.blockOfKey(hi - 1);
-    if (firstBlock + 1 > maxBlock && maxBlock > minBlock)
+    blockCount = std::min(blockCount, std::max<uint64_t>(2, maxBlock - minBlock + 1));
+
+    // probe가 창 가운데에 오도록, 창 시작(probe - 창 크기 / 2)에 가장 가까운 블록 경계에서 시작합니다.
+    //   2블록이면 probe가 블록 앞쪽 절반일 때 (앞 블록, probe 블록), 뒤쪽 절반일 때 (probe 블록, 다음 블록)
+    uint64_t probeByte = DataFile::HEADER_BYTES + probe * DataFile::KEY_BYTES;
+    uint64_t halfWindow = blockCount * DataFile::BLOCK_BYTES / 2;
+    uint64_t rounded = probeByte + DataFile::BLOCK_BYTES / 2;
+    firstBlock = (rounded > halfWindow) ? (rounded - halfWindow) / DataFile::BLOCK_BYTES : 0;
+
+    // 창이 (lo, hi) 범위 밖으로 나가면 범위 안쪽으로 당깁니다. (probe 블록은 항상 포함)
+    if (firstBlock + blockCount - 1 > maxBlock)
     {
-        firstBlock = maxBlock - 1;
+        firstBlock = (maxBlock + 1 >= blockCount) ? maxBlock + 1 - blockCount : 0;
     }
     if (firstBlock < minBlock)
     {
         firstBlock = minBlock;
     }
 
-    file.loadBlockPair(firstBlock);
-    return firstBlock;
+    uint64_t loaded = file.loadBlockRange(firstBlock, blockCount);
+    endBlock = firstBlock + loaded - 1;
 }
 
 uint64_t InterpolationSearcher::lowerBoundInBlock(uint64_t s, uint64_t e, uint32_t target)
 {
-    // 불변 조건: a[s] < target <= a[e]. [s, e]는 기억한 두 블록 안이라 keyAt은 파일을 읽지 않습니다.
+    // 불변 조건: a[s] < target <= a[e]. [s, e]는 기억한 블록들 안이라 keyAt은 파일을 읽지 않습니다.
     uint64_t lo = s;
     uint64_t hi = e;
     while (hi - lo > 1)

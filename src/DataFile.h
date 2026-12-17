@@ -12,15 +12,16 @@
 //   (헤더 8바이트 때문에 블록 0에는 키 1022개, 나머지 블록에는 키 1024개가 들어 있습니다.)
 //
 // 블록 기억
-//   최근에 읽은 블록 2개를 기억합니다. 기억한 블록의 키를 다시 요청하면 파일을 읽지 않습니다.
+//   블록을 하나씩 읽을 때(keyAt)는 최근에 읽은 블록 2개를 기억합니다.
+//   기억한 블록의 키를 다시 요청하면 파일을 읽지 않습니다.
 //   2개인 이유: 이분 탐색의 마지막 범위가 이웃한 두 블록에 걸치면 가운데 위치가 두 블록을
 //   번갈아 오가는데, 1개만 기억하면 같은 블록을 계속 다시 읽게 됩니다.
 //   블록 읽기 횟수(readCount)는 실제로 파일을 읽은 횟수(ReadFile 호출 수)만 셉니다.
 //
-// 두 블록 한 번에 읽기 (loadBlockPair)
-//   이웃한 두 블록(8KB)을 ReadFile 한 번으로 읽어 두 슬롯에 함께 기억합니다.
-//   측정 결과 8KB를 읽는 시간이 4KB와 거의 같아서, 보간 탐색은 예측 위치 앞뒤를 함께 읽습니다.
-//   이 경우도 읽기 횟수는 1번으로 셉니다.
+// 여러 블록 한 번에 읽기 (loadBlockRange)
+//   이어진 블록 여러 개(최대 16개 = 64KB)를 ReadFile 한 번으로 읽어 함께 기억합니다.
+//   측정 결과 8KB를 읽는 시간은 4KB와 거의 같고, 16~64KB는 조금 더 걸립니다.
+//   보간 탐색은 예측 위치 주변을 이렇게 읽습니다. 크기와 상관없이 읽기 횟수는 1번으로 셉니다.
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -39,7 +40,7 @@ public:
     static const uint64_t HEADER_BYTES = 8;
     static const uint64_t KEY_BYTES = 4;
     static const uint64_t BLOCK_BYTES = 4096;
-    static const int CACHE_SLOTS = 2;    // 기억하는 블록 수
+    static const int CACHE_SLOTS = 16;   // 기억하는 블록 수 = 한 번에 읽을 수 있는 최대 블록 수 (64KB)
 
     DataFile();
     ~DataFile();
@@ -84,10 +85,10 @@ public:
     // 읽기에 실패하면 std::runtime_error를 던집니다.
     uint32_t keyAt(uint64_t index);
 
-    // firstBlock번과 그다음 블록을 ReadFile 한 번(8KB)으로 읽어 기억합니다.
-    // 다음 블록이 파일 밖이면 firstBlock 하나만 읽습니다. 두 블록을 이미 기억하고 있으면 읽지 않습니다.
-    // 읽기에 실패하면 std::runtime_error를 던집니다.
-    void loadBlockPair(uint64_t firstBlock);
+    // firstBlock번부터 이어진 블록 blockCount개를 ReadFile 한 번으로 읽어 기억합니다.
+    // 개수는 CACHE_SLOTS 이하, 파일 끝까지로 줄입니다. 모두 기억하고 있으면 읽지 않습니다.
+    // 실제로 다루는 블록 수를 반환합니다. 읽기에 실패하면 std::runtime_error를 던집니다.
+    uint64_t loadBlockRange(uint64_t firstBlock, uint64_t blockCount);
 
     // 마지막 블록 번호
     uint64_t lastBlock() const { return blockOfKey(count - 1); }

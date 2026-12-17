@@ -129,55 +129,62 @@ uint32_t DataFile::keyAt(uint64_t index)
     return key;
 }
 
-void DataFile::loadBlockPair(uint64_t firstBlock)
+uint64_t DataFile::loadBlockRange(uint64_t firstBlock, uint64_t blockCount)
 {
-    static_assert(CACHE_SLOTS == 2, "두 블록 읽기는 슬롯 0과 1이 이어진 8KB 버퍼라고 가정합니다.");
-
-    bool hasNext = firstBlock < lastBlock();
+    // 읽을 블록 수: 1 이상, 슬롯 수 이하, 파일 끝까지
+    uint64_t maxCount = lastBlock() - firstBlock + 1;
+    if (blockCount > maxCount) blockCount = maxCount;
+    if (blockCount > static_cast<uint64_t>(CACHE_SLOTS)) blockCount = CACHE_SLOTS;
+    if (blockCount == 0) blockCount = 1;
 
     // 1. 필요한 블록을 모두 기억하고 있으면 읽지 않습니다.
-    bool haveFirst = false;
-    bool haveNext = !hasNext;
-    for (int s = 0; s < CACHE_SLOTS; ++s)
+    uint64_t have = 0;
+    for (uint64_t b = firstBlock; b < firstBlock + blockCount; ++b)
     {
-        if (!slots[s].valid) continue;
-        if (slots[s].block == firstBlock) haveFirst = true;
-        if (hasNext && slots[s].block == firstBlock + 1) haveNext = true;
+        for (int s = 0; s < CACHE_SLOTS; ++s)
+        {
+            if (slots[s].valid && slots[s].block == b)
+            {
+                ++have;
+                break;
+            }
+        }
     }
-    if (haveFirst && haveNext)
+    if (have == blockCount)
     {
-        return;
+        return blockCount;
     }
 
-    // 2. 버퍼 전체(슬롯 0 + 슬롯 1)에 한 번에 읽습니다. 슬롯 0 = firstBlock, 슬롯 1 = 다음 블록
+    // 2. 버퍼 앞부분(슬롯 0, 1, 2, ...)에 한 번에 읽습니다. 슬롯 i = firstBlock + i
     //    시작 오프셋이 4KB 배수이고 크기도 4KB 배수라 NO_BUFFERING 요건을 만족합니다.
     uint64_t offset = firstBlock * BLOCK_BYTES;
     OVERLAPPED overlapped = {};
     overlapped.Offset = static_cast<DWORD>(offset & 0xFFFFFFFFULL);
     overlapped.OffsetHigh = static_cast<DWORD>(offset >> 32);
 
-    DWORD wanted = static_cast<DWORD>(BLOCK_BYTES * (hasNext ? 2 : 1));
+    DWORD wanted = static_cast<DWORD>(BLOCK_BYTES * blockCount);
     DWORD bytesRead = 0;
     BOOL ok = ReadFile(handle, buffer, wanted, &bytesRead, &overlapped);
     ++reads;
 
-    slots[0].valid = false;
-    slots[1].valid = false;
+    for (int s = 0; s < CACHE_SLOTS; ++s)
+    {
+        slots[s].valid = false;
+    }
     if (!ok || bytesRead == 0)
     {
         throw std::runtime_error("블록을 읽을 수 없습니다.");
     }
 
-    slots[0].valid = true;
-    slots[0].block = firstBlock;
-    slots[0].bytes = (bytesRead < BLOCK_BYTES) ? bytesRead : BLOCK_BYTES;
-    if (bytesRead > BLOCK_BYTES)
+    for (uint64_t i = 0; i < blockCount && i * BLOCK_BYTES < bytesRead; ++i)
     {
-        slots[1].valid = true;
-        slots[1].block = firstBlock + 1;
-        slots[1].bytes = bytesRead - BLOCK_BYTES;
+        uint64_t left = bytesRead - i * BLOCK_BYTES;
+        slots[i].valid = true;
+        slots[i].block = firstBlock + i;
+        slots[i].bytes = (left < BLOCK_BYTES) ? left : BLOCK_BYTES;
     }
     lastUsedSlot = 0;
+    return blockCount;
 }
 
 void DataFile::clearCache()
@@ -202,8 +209,9 @@ const DataFile::CacheSlot* DataFile::loadBlock(uint64_t block)
         }
     }
 
-    // 2. 없으면 가장 최근에 쓰지 않은 슬롯에 읽어 옵니다.
-    int target = (lastUsedSlot + 1) % CACHE_SLOTS;
+    // 2. 없으면 슬롯 0, 1 중 가장 최근에 쓰지 않은 슬롯에 읽어 옵니다.
+    //    (블록 하나씩 읽을 때는 2개만 기억합니다. 이분 탐색의 동작은 슬롯이 2개일 때와 같습니다.)
+    int target = (lastUsedSlot == 0) ? 1 : 0;
     CacheSlot& slot = slots[target];
 
     // 블록 시작 오프셋은 항상 4KB 배수라서 NO_BUFFERING의 정렬 요건을 만족합니다.
