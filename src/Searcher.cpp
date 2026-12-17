@@ -107,13 +107,14 @@ uint64_t InterpolationSearcher::lowerBoundBetween(uint64_t lo, uint32_t loKey,
         }
 
         // 2. probe가 든 블록을 읽고, 그 블록에서 (lo, hi) 안에 있는 구간 [s, e]를 봅니다.
-        //    키가 촘촘한 범위의 첫 읽기는 probe를 가운데에 둔 블록 2개(8KB)를 한 번에 읽습니다.
-        //    (촘촘하면 첫 예측 오차가 1블록 미만이라, 옆 블록까지 함께 읽으면 거의 항상 1번에 끝납니다.
-        //     듬성한 범위는 오차가 여러 블록이라 8KB로도 부족하므로 4KB 하나를 그대로 읽습니다.)
+        //    보간 읽기는 probe를 가운데에 둔 블록 2개(8KB)를 한 번에 읽습니다. (폴백의 가운데 읽기는 4KB)
+        //    8KB 읽기는 4KB와 시간이 거의 같아(NVMe 측정 47us), 같은 비용으로 맞힐 확률이 높아집니다.
+        //    - dense: 첫 예측 오차가 1블록 미만이라 거의 항상 1번에 끝납니다.
+        //    - sparse: 첫 읽기 적중률이 오르고, 빗나가도 두 번째 8KB 읽기에서 거의 확실히 끝납니다.
         uint64_t block = file.blockOfKey(probe);
         uint64_t firstBlock = block;
         uint64_t endBlock = block;
-        if (probes == 0 && !nextIsBinary && isDenseRange(hi - lo, hiKey - loKey))
+        if (!nextIsBinary)
         {
             // probe가 블록 앞쪽 절반이면 (앞 블록, probe 블록), 뒤쪽 절반이면 (probe 블록, 다음 블록)
             uint64_t offsetInBlock = (DataFile::HEADER_BYTES + probe * DataFile::KEY_BYTES) % DataFile::BLOCK_BYTES;

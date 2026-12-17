@@ -66,8 +66,8 @@ protected:
 // 범위 양 끝의 (위치, 키)를 잇는 직선으로 target의 위치를 예측하고, 그 위치가 든 블록을 읽습니다.
 //   - 블록의 첫 키·마지막 키와 비교해 범위를 블록 단위로 줄입니다.
 //   - target이 블록 안에 있으면 메모리에서 마무리합니다 (추가 읽기 없음).
-//   - 키가 촘촘한 범위(dense)의 첫 읽기만 예측 위치를 가운데에 둔 블록 2개(8KB)를 한 번에 읽습니다.
-//     듬성한 범위(sparse)와 두 번째 이후 읽기는 4KB 하나를 읽습니다.
+//   - 보간 읽기는 예측 위치를 가운데에 둔 블록 2개(8KB)를 한 번에 읽습니다 (8KB ≈ 4KB 읽기 시간).
+//     폴백의 가운데 읽기는 4KB 하나를 읽습니다.
 // 폴백: 보간 한 번 뒤 범위가 절반보다 크게 남으면 다음 한 번은 가운데 위치를 읽습니다.
 //       (첫 번째 읽기 뒤에는 판단하지 않습니다. 이유는 Searcher.cpp의 4번 주석 참고)
 //       데이터가 고르지 않아 예측이 빗나가도 최악의 경우 이분 탐색의 약 2배 안에 끝납니다.
@@ -86,12 +86,6 @@ protected:
                                uint64_t hi, uint32_t hiKey, uint32_t target);
 
 private:
-    // 키가 촘촘한 범위인지: 위치 수 / 키 폭 > 0.5 (dense ≈ 0.99, sparse ≈ 0.05)
-    static bool isDenseRange(uint64_t positions, uint32_t keySpan)
-    {
-        return positions * 2 > static_cast<uint64_t>(keySpan);
-    }
-
     // 위치 [s, e]가 기억한 블록(1~2개) 안에 있고 a[s] < target <= a[e]일 때, 메모리에서 lower bound를 찾습니다.
     uint64_t lowerBoundInBlock(uint64_t s, uint64_t e, uint32_t target);
 };
