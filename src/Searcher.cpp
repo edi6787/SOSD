@@ -107,10 +107,30 @@ uint64_t InterpolationSearcher::lowerBoundBetween(uint64_t lo, uint32_t loKey,
         }
 
         // 2. probe가 든 블록을 읽고, 그 블록에서 (lo, hi) 안에 있는 구간 [s, e]를 봅니다.
+        //    키가 촘촘한 범위의 첫 읽기는 probe를 가운데에 둔 블록 2개(8KB)를 한 번에 읽습니다.
+        //    (촘촘하면 첫 예측 오차가 1블록 미만이라, 옆 블록까지 함께 읽으면 거의 항상 1번에 끝납니다.
+        //     듬성한 범위는 오차가 여러 블록이라 8KB로도 부족하므로 4KB 하나를 그대로 읽습니다.)
         uint64_t block = file.blockOfKey(probe);
-        uint64_t s = std::max(file.firstIndexInBlock(block), lo + 1);
-        uint64_t e = std::min(file.lastIndexInBlock(block), hi - 1);
-        uint32_t sKey = file.keyAt(s);   // s와 e는 같은 블록이라 읽기는 1번
+        uint64_t firstBlock = block;
+        uint64_t endBlock = block;
+        if (probes == 0 && !nextIsBinary && isDenseRange(hi - lo, hiKey - loKey))
+        {
+            // probe가 블록 앞쪽 절반이면 (앞 블록, probe 블록), 뒤쪽 절반이면 (probe 블록, 다음 블록)
+            uint64_t offsetInBlock = (DataFile::HEADER_BYTES + probe * DataFile::KEY_BYTES) % DataFile::BLOCK_BYTES;
+            if (offsetInBlock < DataFile::BLOCK_BYTES / 2 && block > 0)
+            {
+                firstBlock = block - 1;
+            }
+            if (firstBlock >= file.lastBlock() && firstBlock > 0)
+            {
+                firstBlock = file.lastBlock() - 1;   // 파일 끝에서는 마지막 두 블록
+            }
+            file.loadBlockPair(firstBlock);
+            endBlock = std::min(firstBlock + 1, file.lastBlock());
+        }
+        uint64_t s = std::max(file.firstIndexInBlock(firstBlock), lo + 1);
+        uint64_t e = std::min(file.lastIndexInBlock(endBlock), hi - 1);
+        uint32_t sKey = file.keyAt(s);   // s와 e는 방금 읽은 블록 안이라 읽기는 1번
         uint32_t eKey = file.keyAt(e);
 
         // 3. 블록의 첫 키·마지막 키와 비교해 범위를 줄입니다.
@@ -127,7 +147,7 @@ uint64_t InterpolationSearcher::lowerBoundBetween(uint64_t lo, uint32_t loKey,
         }
         else
         {
-            // a[s] < target <= a[e]: 답이 이 블록 안에 있음
+            // a[s] < target <= a[e]: 답이 방금 읽은 블록(들) 안에 있음
             return lowerBoundInBlock(s, e, target);
         }
 
@@ -151,7 +171,7 @@ uint64_t InterpolationSearcher::lowerBoundBetween(uint64_t lo, uint32_t loKey,
 
 uint64_t InterpolationSearcher::lowerBoundInBlock(uint64_t s, uint64_t e, uint32_t target)
 {
-    // 불변 조건: a[s] < target <= a[e]. 같은 블록이라 keyAt은 기억한 블록에서 읽습니다.
+    // 불변 조건: a[s] < target <= a[e]. [s, e]는 기억한 블록 안이라 keyAt은 파일을 읽지 않습니다.
     uint64_t lo = s;
     uint64_t hi = e;
     while (hi - lo > 1)

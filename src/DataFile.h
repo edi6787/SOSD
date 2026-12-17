@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 // ======= DataFile.h =======
 // SOSD 데이터 파일을 4KB 블록 단위로 읽는 클래스
@@ -78,6 +78,15 @@ public:
     // index번째 키를 반환합니다. 그 키가 든 블록을 기억하고 있지 않으면 파일에서 읽습니다.
     // 읽기에 실패하면 std::runtime_error를 던집니다.
     uint32_t keyAt(uint64_t index);
+
+    // firstBlock번과 그다음 블록, 이어진 2개(8KB)를 ReadFile 한 번으로 읽어 둘 다 기억합니다.
+    // 둘 다 이미 기억하고 있으면 읽지 않습니다. firstBlock이 마지막 블록이면 그 블록 하나만 읽습니다.
+    // (보간 탐색이 키가 촘촘한 범위의 첫 읽기에서 사용. 읽기 횟수는 1번으로 셉니다.)
+    // 읽기에 실패하면 std::runtime_error를 던집니다.
+    void loadBlockPair(uint64_t firstBlock);
+
+    // 마지막 블록 번호
+    uint64_t lastBlock() const { return blockOfKey(count - 1); }
 
     // 실제로 파일에서 블록을 읽은 횟수
     uint64_t readCount() const { return reads; }

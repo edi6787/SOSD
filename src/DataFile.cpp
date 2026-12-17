@@ -1,4 +1,4 @@
-// ======= DataFile.cpp =======
+﻿// ======= DataFile.cpp =======
 
 #include "DataFile.h"
 
@@ -127,6 +127,61 @@ uint32_t DataFile::keyAt(uint64_t index)
     uint32_t key;
     std::memcpy(&key, slot->data + offsetInBlock, sizeof(key));
     return key;
+}
+
+void DataFile::loadBlockPair(uint64_t firstBlock)
+{
+    // 마지막 블록이면 이어 읽을 블록이 없으므로 하나만 읽습니다.
+    if (firstBlock >= lastBlock())
+    {
+        if (loadBlock(firstBlock) == nullptr)
+        {
+            throw std::runtime_error("블록을 읽을 수 없습니다.");
+        }
+        return;
+    }
+
+    // 1. 두 블록을 모두 기억하고 있으면 읽지 않습니다.
+    bool haveFirst = false;
+    bool haveSecond = false;
+    for (int s = 0; s < CACHE_SLOTS; ++s)
+    {
+        if (slots[s].valid && slots[s].block == firstBlock) haveFirst = true;
+        if (slots[s].valid && slots[s].block == firstBlock + 1) haveSecond = true;
+    }
+    if (haveFirst && haveSecond)
+    {
+        return;
+    }
+
+    // 2. 슬롯 0과 1은 buffer 안에서 이어져 있으므로, 8KB를 한 번에 읽어 두 슬롯을 채웁니다.
+    //    시작 오프셋과 크기가 모두 4KB 배수라 NO_BUFFERING 요건을 만족합니다.
+    uint64_t offset = firstBlock * BLOCK_BYTES;
+    OVERLAPPED overlapped = {};
+    overlapped.Offset = static_cast<DWORD>(offset & 0xFFFFFFFFULL);
+    overlapped.OffsetHigh = static_cast<DWORD>(offset >> 32);
+
+    DWORD bytesRead = 0;
+    BOOL ok = ReadFile(handle, buffer, static_cast<DWORD>(BLOCK_BYTES * 2), &bytesRead, &overlapped);
+    ++reads;
+
+    slots[0].valid = false;
+    slots[1].valid = false;
+    if (!ok || bytesRead == 0)
+    {
+        throw std::runtime_error("블록을 읽을 수 없습니다.");
+    }
+
+    slots[0].valid = true;
+    slots[0].block = firstBlock;
+    slots[0].bytes = (bytesRead < BLOCK_BYTES) ? bytesRead : BLOCK_BYTES;
+    if (bytesRead > BLOCK_BYTES)
+    {
+        slots[1].valid = true;
+        slots[1].block = firstBlock + 1;
+        slots[1].bytes = bytesRead - BLOCK_BYTES;
+    }
+    lastUsedSlot = 0;
 }
 
 void DataFile::clearCache()
