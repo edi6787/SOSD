@@ -3,6 +3,7 @@
 #include "Searcher.h"
 
 #include <algorithm>
+#include <iterator>
 
 // ======= Searcher (공통) =======
 
@@ -73,10 +74,56 @@ uint64_t BinarySearcher::lowerBound(uint32_t target)
 
 // ======= InterpolationSearcher =======
 
+void InterpolationSearcher::build()
+{
+    Searcher::build();
+
+    // 키가 촘촘한 파일(키 개수 / 키 폭 > 0.5)이면 기준점 재사용을 쓰지 않습니다.
+    //   dense ≈ 0.99, sparse ≈ 0.05
+    uint64_t keySpan = static_cast<uint64_t>(last) - static_cast<uint64_t>(first);
+    useAnchors = !(file.keyCount() * 2 > keySpan);
+
+    // 기준점은 파일 양 끝 두 개로 시작합니다.
+    anchors.clear();
+    anchors[first] = 0;
+    addAnchor(last, file.keyCount() - 1);
+}
+
 uint64_t InterpolationSearcher::lowerBound(uint32_t target)
 {
-    // 파일 전체 (0, n - 1]에서 찾습니다. 양 끝 키는 빌드에서 읽어 둔 첫 키·마지막 키입니다.
-    return lowerBoundBetween(0, first, file.keyCount() - 1, last, target);
+    // 촘촘한 파일: 파일 전체 (0, n - 1]에서 찾습니다. 양 끝 키는 빌드에서 읽어 둔 첫 키·마지막 키입니다.
+    if (!useAnchors)
+    {
+        return lowerBoundBetween(0, first, file.keyCount() - 1, last, target);
+    }
+
+    // 1. target 이상인 첫 기준점 hiIt와 그 바로 앞 기준점 loIt를 찾습니다 (메모리, 읽기 없음).
+    //    첫 키 < target <= 마지막 키이고 두 키 모두 기준점이므로 둘 다 항상 있습니다.
+    auto hiIt = anchors.lower_bound(target);
+    auto loIt = std::prev(hiIt);
+
+    // 2. 두 기준점 사이 (lo 위치, hi 위치]에서 보간 탐색합니다.
+    //    a[lo 위치] = lo 키 < target <= hi 키 = a[hi 위치]
+    uint64_t position = lowerBoundBetween(loIt->second, loIt->first,
+                                          hiIt->second, hiIt->first, target);
+
+    // 3. 결과 (위치, 키)를 다음 쿼리의 기준점으로 기억합니다.
+    //    a[position]은 Searcher::find가 존재 확인에 어차피 읽는 값이라 읽기 횟수가 늘지 않습니다.
+    //    (여기서 먼저 읽어 두면 find의 keyAt은 기억한 블록에서 가져옵니다.)
+    //    a[position - 1] < target <= a[position]이므로, 이 위치는 키 a[position]의 lower bound이기도 합니다.
+    addAnchor(file.keyAt(position), position);
+    return position;
+}
+
+void InterpolationSearcher::addAnchor(uint32_t key, uint64_t position)
+{
+    // 같은 키가 여러 위치에 있으면(중복 키) 더 앞 위치를 남깁니다.
+    // 어느 위치든 그 위치의 키가 key이므로 범위 조건은 항상 맞고, 앞 위치가 범위를 더 좁힙니다.
+    auto result = anchors.emplace(key, position);
+    if (!result.second && position < result.first->second)
+    {
+        result.first->second = position;
+    }
 }
 
 uint64_t InterpolationSearcher::lowerBoundBetween(uint64_t lo, uint32_t loKey,
