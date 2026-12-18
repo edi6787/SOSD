@@ -3,6 +3,7 @@
 #include "Searcher.h"
 
 #include <algorithm>
+#include <cmath>
 #include <iterator>
 
 // ======= Searcher (공통) =======
@@ -138,6 +139,7 @@ uint64_t InterpolationSearcher::lowerBoundBetween(uint64_t lo, uint32_t loKey,
     {
         // 1. 읽을 위치 고르기 (lo와 hi 사이, 양 끝 제외)
         uint64_t probe;
+        double expectedError = 0.0;   // 예측 위치의 예상 오차 σ (칸 수)
         if (nextIsBinary)
         {
             probe = lo + (hi - lo) / 2;
@@ -151,6 +153,14 @@ uint64_t InterpolationSearcher::lowerBoundBetween(uint64_t lo, uint32_t loKey,
             probe = lo + static_cast<uint64_t>(ratio * static_cast<double>(hi - lo));
             probe = std::max(probe, lo + 1);
             probe = std::min(probe, hi - 1);
+
+            // 예상 오차 σ = √( m × x(1 - x) × (1 - m / U) )
+            //   m = 위치 수 (hi - lo), U = 키 폭 (hiKey - loKey), x = ratio
+            //   키가 빈틈없이 연속이면 m = U라 σ = 0, sparse(m/U ≈ 0.05)는 수천 칸
+            double m = static_cast<double>(hi - lo);
+            double fill = m / static_cast<double>(hiKey - loKey);
+            double variance = m * ratio * (1.0 - ratio) * std::max(0.0, 1.0 - fill);
+            expectedError = std::sqrt(variance);
         }
 
         // 2. probe가 든 블록을 읽고, 그 블록에서 (lo, hi) 안에 있는 구간 [s, e]를 봅니다.
@@ -161,7 +171,23 @@ uint64_t InterpolationSearcher::lowerBoundBetween(uint64_t lo, uint32_t loKey,
         uint64_t block = file.blockOfKey(probe);
         uint64_t firstBlock = block;
         uint64_t endBlock = block;
+
+        // 예측이 확실하면 4KB 하나만 읽습니다:
+        //   probe에서 블록 경계까지의 거리가 예상 오차의 2배(+2칸 여유)보다 크면 답은 이 블록 안에 있을 것입니다.
+        //   경계가 (lo, hi) 밖이면 답이 그쪽으로 넘어갈 수 없으므로 거리를 따지지 않습니다.
+        //   (실제 SOSD dense처럼 σ ≈ 0이면 항상 4KB → 웜 캐시에서 복사량이 절반)
+        bool confident = false;
         if (!nextIsBinary)
+        {
+            double margin = 2.0 * expectedError + 2.0;
+            uint64_t blockFirst = file.firstIndexInBlock(block);
+            uint64_t blockLast = file.lastIndexInBlock(block);
+            bool startSafe = (blockFirst <= lo + 1) || (static_cast<double>(probe - blockFirst) > margin);
+            bool endSafe = (blockLast >= hi - 1) || (static_cast<double>(blockLast - probe) > margin);
+            confident = startSafe && endSafe;
+        }
+
+        if (!nextIsBinary && !confident)
         {
             // probe가 블록 앞쪽 절반이면 (앞 블록, probe 블록), 뒤쪽 절반이면 (probe 블록, 다음 블록)
             uint64_t offsetInBlock = (DataFile::HEADER_BYTES + probe * DataFile::KEY_BYTES) % DataFile::BLOCK_BYTES;
