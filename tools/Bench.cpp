@@ -48,16 +48,27 @@ public:
         return keyAt(pick(rng));
     }
 
-    // 인접한 두 키 사이의 빈 값 (존재하지 않는 키)
+    // 존재하지 않는 키
+    //   1) 인접한 두 키 사이의 빈 값 (sparse, GenData 예시 dense)
+    //   2) 빈 값이 없으면 (실제 SOSD dense: 키가 빈틈없이 연속) 키 범위 밖의 무작위 값
     int64_t absent(std::mt19937_64& rng)
     {
         std::uniform_int_distribution<uint64_t> pick(0, count - 2);
-        while (true)
+        for (int tries = 0; tries < 200; ++tries)
         {
             uint64_t i = pick(rng);
             uint32_t a = keyAt(i);
             uint32_t b = keyAt(i + 1);
             if (static_cast<uint64_t>(b) - a >= 2) return static_cast<int64_t>(a) + 1;
+        }
+
+        uint64_t lo = keyAt(0);
+        uint64_t hi = keyAt(count - 1);
+        std::uniform_int_distribution<uint64_t> any(0, 0xFFFFFFFFull);
+        while (true)
+        {
+            uint64_t v = any(rng);
+            if (v < lo || v > hi) return static_cast<int64_t>(v);
         }
     }
 
